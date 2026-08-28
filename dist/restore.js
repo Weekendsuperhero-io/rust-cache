@@ -1,4 +1,8 @@
+<<<<<<< HEAD
 import { e as error, g as getCacheProvider, h as hasCachePermission, i as info, a as getCacheMode, b as getInput, c as exportVariable, C as CacheConfig, d as cleanTargetDir, r as reportError, s as setOutput } from './cleanup-BrxITMhP.js';
+=======
+import { e as error, g as getCacheProvider, a as getInput, b as exportVariable, C as CacheConfig, i as info, c as cleanTargetDir, r as reportError, s as setOutput } from './cleanup-CasGxZuQ.js';
+>>>>>>> a94507e (fix(warpbuild): migrate provider to @warpbuilds/cache v2 client)
 import 'os';
 import 'crypto';
 import 'fs';
