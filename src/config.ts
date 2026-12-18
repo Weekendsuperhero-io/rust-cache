@@ -26,6 +26,8 @@ export class CacheConfig {
   public cacheKey = "";
   /** The secondary (restore) key that only contains the prefix and environment */
   public restoreKey = "";
+  /** The keys a restore tries after `cacheKey`, in order. */
+  public restoreKeys: Array<string> = [];
 
   /** Whether to cache CARGO_HOME/.bin */
   public cacheBin: boolean = true;
@@ -102,7 +104,12 @@ export class CacheConfig {
     // resulting environment hash.
 
     let hasher = crypto.createHash("sha1");
-    const rustVersions = (self.keyRust = await getRustVersions(cmdFormat));
+    // `active` (the default) hashes only the toolchain `rustc` resolves to,
+    // the one the build uses. `all` hashes every installed toolchain, as
+    // upstream does, so a stable update or a runner image that ships a newer
+    // stable changes the key of a job that builds only with nightly.
+    const keyToolchains = core.getInput("key-toolchains").toLowerCase() || "active";
+    const rustVersions = (self.keyRust = await getRustVersions(cmdFormat, keyToolchains === "all"));
     for (const rustVersion of rustVersions) {
       hasher.update(rustVersion);
     }
@@ -110,6 +117,10 @@ export class CacheConfig {
     // these prefixes should cover most of the compiler / rust / cargo keys
     const envPrefixes = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
     envPrefixes.push(...core.getInput("env-vars").split(/\s+/).filter(Boolean));
+    // Variables that change no build output, so a runner that differs only in
+    // them shares the cache: terminal output (`CARGO_TERM_*`) by default, and
+    // whatever `env-vars-ignore` adds. Matched by prefix.
+    const envIgnore = (core.getInput("env-vars-ignore") || "CARGO_TERM_").split(/\s+/).filter(Boolean);
 
     // sort the available env vars so we have a more stable hash
     const keyEnvs = [];
@@ -117,7 +128,11 @@ export class CacheConfig {
     envKeys.sort((a, b) => a.localeCompare(b));
     for (const key of envKeys) {
       const value = process.env[key];
-      if (envPrefixes.some((prefix) => key.startsWith(prefix)) && value) {
+      if (
+        envPrefixes.some((prefix) => key.startsWith(prefix)) &&
+        !envIgnore.some((prefix) => key.startsWith(prefix)) &&
+        value
+      ) {
         hasher.update(`${key}=${value}`);
         keyEnvs.push(key);
       }
@@ -167,11 +182,17 @@ export class CacheConfig {
           )),
         );
 
-        const workspaceMembers = await workspace.getWorkspaceMembers(cmdFormat);
+        const { members, workspaceRoot } = await workspace.getWorkspaceMembers(cmdFormat);
 
-        const cargo_manifests = sort_and_uniq(workspaceMembers.map((member) => path.join(member.path, "Cargo.toml")));
+        const cargo_manifests = members.map((member) => path.join(member.path, "Cargo.toml"));
+        // A virtual workspace's root manifest belongs to no member, yet its `[profile]` and `[patch]`
+        // sections apply to every member.
+        const root_manifest = path.join(workspaceRoot, "Cargo.toml");
+        if (await exists(root_manifest)) {
+          cargo_manifests.push(root_manifest);
+        }
 
-        for (const cargo_manifest of cargo_manifests) {
+        for (const cargo_manifest of sort_and_uniq(cargo_manifests)) {
           try {
             const content = await fs.readFile(cargo_manifest, { encoding: "utf8" });
             // Use any since TomlPrimitive is not exposed
@@ -184,12 +205,17 @@ export class CacheConfig {
               }
             }
 
-            for (const prefix of ["", "build-", "dev-"]) {
-              const section_name = `${prefix}dependencies`;
-              if (!(section_name in parsed)) {
+            const workspace_table = parsed.workspace ?? {};
+            if ("package" in workspace_table && "version" in workspace_table.package) {
+              workspace_table.package["version"] = "0.0.0";
+            }
+
+            const dependency_tables = ["", "build-", "dev-"].map((prefix) => parsed[`${prefix}dependencies`]);
+            dependency_tables.push(workspace_table.dependencies);
+            for (const deps of dependency_tables) {
+              if (deps === undefined) {
                 continue;
               }
-              const deps = parsed[section_name];
 
               for (const key of Object.keys(deps)) {
                 const dep = deps[key];
@@ -217,7 +243,7 @@ export class CacheConfig {
           }
         }
 
-        const cargo_lock = path.join(workspace.root, "Cargo.lock");
+        const cargo_lock = path.join(workspaceRoot, "Cargo.lock");
         if (await exists(cargo_lock)) {
           try {
             const content = await fs.readFile(cargo_lock, { encoding: "utf8" });
@@ -261,6 +287,18 @@ export class CacheConfig {
     }
 
     self.cacheKey = key;
+    self.restoreKeys = [self.restoreKey];
+
+    // A commit-suffixed key, for a backend that keeps the FIRST save of a key
+    // (WarpBuild and GitHub refuse a second one). A refreshing run saves a new
+    // key, and every run restores the `restore-suffix` entry (the merge base),
+    // then the newest entry for this lockfile, then any for this environment.
+    const keySuffix = core.getInput("key-suffix").trim();
+    const restoreSuffix = core.getInput("restore-suffix").trim();
+    if (keySuffix) {
+      self.cacheKey = `${key}-${keySuffix}`;
+      self.restoreKeys = [...(restoreSuffix ? [`${key}-${restoreSuffix}`] : []), key, self.restoreKey];
+    }
 
     self.cachePaths = [path.join(CARGO_HOME, "registry"), path.join(CARGO_HOME, "git")];
     if (self.cacheBin) {
@@ -323,8 +361,10 @@ export class CacheConfig {
     for (const path of this.cachePaths) {
       core.info(`    ${path}`);
     }
-    core.info(`Restore Key:`);
-    core.info(`    ${this.restoreKey}`);
+    core.info(`Restore Keys:`);
+    for (const key of this.restoreKeys) {
+      core.info(`    ${key}`);
+    }
     core.info(`Cache Key:`);
     core.info(`    ${this.cacheKey}`);
     core.info(`.. Prefix:`);
@@ -387,16 +427,19 @@ export async function getCargoBins(): Promise<Set<string>> {
   return bins;
 }
 
-async function getRustVersions(cmdFormat: string): Promise<Array<string>> {
+async function getRustVersions(cmdFormat: string, all: boolean): Promise<Array<string>> {
   const versions = new Set<string>();
 
   versions.add(parseRustVersion(await getCmdOutput(cmdFormat, "rustc -vV")));
+  if (!all) {
+    return Array.from(versions);
+  }
 
   const stdout = await (async () => {
     try {
       return await getCmdOutput(cmdFormat, "rustup toolchain list --quiet");
     } catch (e) {
-      core.warning(`Error running rustup toolchain list, falling back to default toolchain only: ${e}`);
+      core.info(`Error running rustup toolchain list, falling back to default toolchain only: ${e}`);
       return undefined;
     }
   })();

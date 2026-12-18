@@ -1,9 +1,10 @@
 import * as core from "@actions/core";
-import * as exec from "@actions/exec";
+import { execFile } from "child_process";
+import { promisify } from "util";
 
 import { cleanBin, cleanGit, cleanRegistry, cleanTargetDir } from "./cleanup.js";
 import { CacheConfig, isCacheUpToDate } from "./config.js";
-import { getCacheProvider, reportError } from "./utils.js";
+import { getCacheMode, getCacheProvider, hasCachePermission, reportError } from "./utils.js";
 
 process.on("uncaughtException", (e) => {
   core.error(e.message);
@@ -18,6 +19,11 @@ async function run() {
   const save = core.getInput("save-if").toLowerCase() || "true";
 
   if (!(cacheProvider.cache.isFeatureAvailable() && save === "true")) {
+    return;
+  }
+
+  if (!hasCachePermission(cacheProvider, "write")) {
+    core.info(`Cache save skipped: the effective cache-mode '${getCacheMode()}' does not permit writes.`);
     return;
   }
 
@@ -41,8 +47,12 @@ async function run() {
     for (const workspace of config.workspaces) {
       const packages = await workspace.getPackagesOutsideWorkspaceRoot(config.cmdFormat);
       if (workspaceCrates === "true") {
-        const wsMembers = await workspace.getWorkspaceMembers(config.cmdFormat);
-        packages.push(...wsMembers);
+        // All LOCAL packages, not just workspace members. A path dependency
+        // into an excluded directory is neither a member nor outside the
+        // workspace root, so it would otherwise be pruned every save and
+        // rebuilt from scratch every run.
+        const local = await workspace.getLocalPackages(config.cmdFormat);
+        packages.push(...local);
       }
       allPackages.push(...packages);
       try {
@@ -94,6 +104,6 @@ async function macOsWorkaround() {
   try {
     // Workaround for https://github.com/actions/cache/issues/403
     // Also see https://github.com/rust-lang/cargo/issues/8603
-    await exec.exec("sudo", ["/usr/sbin/purge"], { silent: true });
+    await promisify(execFile)("sudo", ["/usr/sbin/purge"]);
   } catch {}
 }

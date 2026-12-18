@@ -1,4 +1,6 @@
-import { e as error, g as getCacheProvider, a as getInput, d as isCacheUpToDate, i as info, C as CacheConfig, c as cleanTargetDir, f as debug, h as cleanRegistry, j as cleanBin, k as cleanGit, r as reportError, l as exec } from './cleanup-BPghO_DY.js';
+import { e as error, g as getCacheProvider, b as getInput, h as hasCachePermission, i as info, a as getCacheMode, f as isCacheUpToDate, C as CacheConfig, d as cleanTargetDir, j as debug, k as cleanRegistry, l as cleanBin, m as cleanGit, r as reportError } from './cleanup-C_7sdrpi.js';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import 'os';
 import 'crypto';
 import 'fs';
@@ -9,7 +11,6 @@ import 'net';
 import 'tls';
 import 'events';
 import 'assert';
-import 'util';
 import 'node:assert';
 import 'node:net';
 import 'node:http';
@@ -29,7 +30,6 @@ import 'node:async_hooks';
 import 'node:console';
 import 'node:dns';
 import 'string_decoder';
-import 'child_process';
 import 'timers';
 import 'stream';
 import 'fs/promises';
@@ -44,6 +44,10 @@ async function run() {
     const cacheProvider = await getCacheProvider();
     const save = getInput("save-if").toLowerCase() || "true";
     if (!(cacheProvider.cache.isFeatureAvailable() && save === "true")) {
+        return;
+    }
+    if (!hasCachePermission(cacheProvider, "write")) {
+        info(`Cache save skipped: the effective cache-mode '${getCacheMode()}' does not permit writes.`);
         return;
     }
     try {
@@ -63,8 +67,12 @@ async function run() {
         for (const workspace of config.workspaces) {
             const packages = await workspace.getPackagesOutsideWorkspaceRoot(config.cmdFormat);
             if (workspaceCrates === "true") {
-                const wsMembers = await workspace.getWorkspaceMembers(config.cmdFormat);
-                packages.push(...wsMembers);
+                // All LOCAL packages, not just workspace members. A path dependency
+                // into an excluded directory is neither a member nor outside the
+                // workspace root, so it would otherwise be pruned every save and
+                // rebuilt from scratch every run.
+                const local = await workspace.getLocalPackages(config.cmdFormat);
+                packages.push(...local);
             }
             allPackages.push(...packages);
             try {
@@ -115,7 +123,7 @@ async function macOsWorkaround() {
     try {
         // Workaround for https://github.com/actions/cache/issues/403
         // Also see https://github.com/rust-lang/cargo/issues/8603
-        await exec("sudo", ["/usr/sbin/purge"], { silent: true });
+        await promisify(execFile)("sudo", ["/usr/sbin/purge"]);
     }
     catch { }
 }

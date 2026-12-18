@@ -23,6 +23,13 @@ inputs:
   env-vars:
     description: "Additional environment variables to include in the cache key, separated by spaces."
     required: false
+  env-vars-ignore:
+    description: "Prefixes of environment variables to leave out of the cache key, separated by spaces: ones that change no build output. Defaults to CARGO_TERM_ (terminal output)."
+    required: false
+  key-toolchains:
+    description: "Which Rust toolchains the cache key hashes: 'active', the one rustc resolves to and the build uses, or 'all', every installed one (upstream's behaviour). Defaults to active, so a stable update or a runner image's newer stable does not change the key of a nightly job."
+    required: false
+    default: "active"
   workspaces:
     description: "Paths to multiple Cargo workspaces and their target directories, separated by newlines."
     required: false
@@ -34,7 +41,7 @@ inputs:
     required: false
     default: "true"
   cache-on-failure:
-    description: "Cache even if the build fails. Defaults to false."
+    description: "Cache even if the build fails. A cancelled job never saves. Defaults to false."
     required: false
   cache-all-crates:
     description: "Determines which crates are cached. If `true` all crates will be cached, otherwise only dependent crates will be cached."
@@ -56,6 +63,18 @@ inputs:
     description: "Determines whether to cache ${CARGO_HOME}/bin."
     required: false
     default: "true"
+  refresh:
+    description: "Save even after an exact match, so the entry follows the latest build. For a backend where a later save replaces an entry (Bitrise). Use it only where the run must succeed to save (cache-on-failure false). Defaults to false."
+    required: false
+    default: "false"
+  key-suffix:
+    description: "Appended to the cache key, e.g. the commit. For a backend that keeps the first save of a key (WarpBuild, GitHub): each refreshing run saves a new key, and restores try `restore-suffix`, then the newest entry for this lockfile."
+    required: false
+    default: ""
+  restore-suffix:
+    description: "With key-suffix: the suffix to restore first, e.g. the merge base's commit."
+    required: false
+    default: ""
   lookup-only:
     description: "Check if a cache entry exists without downloading the cache"
     required: false
@@ -71,7 +90,10 @@ runs:
   using: "node24"
   main: "dist/restore.js"
   post: "dist/save.js"
-  post-if: "success() || env.CACHE_ON_FAILURE == 'true'"
+  # A cancelled job saves nothing, whatever cache-on-failure says: its build
+  # stopped part way, and saved first under a key, a partial build is what
+  # every later job restores as a full match.
+  post-if: "success() || (failure() && env.CACHE_ON_FAILURE == 'true')"
 branding:
   icon: "archive"
   color: "gray-dark"
