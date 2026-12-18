@@ -1,10 +1,6 @@
-<<<<<<< HEAD
-import { e as error, g as getCacheProvider, b as getInput, h as hasCachePermission, i as info, a as getCacheMode, f as isCacheUpToDate, C as CacheConfig, d as cleanTargetDir, j as debug, k as cleanRegistry, l as cleanBin, m as cleanGit, r as reportError } from './cleanup-BrxITMhP.js';
+import { e as error, g as getCacheProvider, b as getInput, h as hasCachePermission, i as info, a as getCacheMode, f as isCacheUpToDate, C as CacheConfig, d as cleanTargetDir, j as debug, k as cleanRegistry, l as cleanBin, m as cleanGit, r as reportError } from './cleanup-C_7sdrpi.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-=======
-import { e as error, g as getCacheProvider, a as getInput, d as isCacheUpToDate, i as info, C as CacheConfig, c as cleanTargetDir, f as debug, h as cleanRegistry, j as cleanBin, k as cleanGit, r as reportError, l as exec } from './cleanup-CasGxZuQ.js';
->>>>>>> a94507e (fix(warpbuild): migrate provider to @warpbuilds/cache v2 client)
 import 'os';
 import 'crypto';
 import 'fs';
@@ -71,8 +67,12 @@ async function run() {
         for (const workspace of config.workspaces) {
             const packages = await workspace.getPackagesOutsideWorkspaceRoot(config.cmdFormat);
             if (workspaceCrates === "true") {
-                const { members } = await workspace.getWorkspaceMembers(config.cmdFormat);
-                packages.push(...members);
+                // All LOCAL packages, not just workspace members. A path dependency
+                // into an excluded directory is neither a member nor outside the
+                // workspace root, so it would otherwise be pruned every save and
+                // rebuilt from scratch every run.
+                const local = await workspace.getLocalPackages(config.cmdFormat);
+                packages.push(...local);
             }
             allPackages.push(...packages);
             try {

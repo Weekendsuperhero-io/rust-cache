@@ -23,6 +23,13 @@ inputs:
   env-vars:
     description: "Additional environment variables to include in the cache key, separated by spaces."
     required: false
+  env-vars-ignore:
+    description: "Prefixes of environment variables to leave out of the cache key, separated by spaces: ones that change no build output. Defaults to CARGO_TERM_ (terminal output)."
+    required: false
+  key-toolchains:
+    description: "Which Rust toolchains the cache key hashes: 'active', the one rustc resolves to and the build uses, or 'all', every installed one (upstream's behaviour). Defaults to active, so a stable update or a runner image's newer stable does not change the key of a nightly job."
+    required: false
+    default: "active"
   workspaces:
     description: "Paths to multiple Cargo workspaces and their target directories, separated by newlines."
     required: false

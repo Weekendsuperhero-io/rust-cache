@@ -34994,17 +34994,10 @@ async function getCacheProvider() {
     let cache;
     switch (cacheProvider) {
         case "github":
-<<<<<<<< HEAD:dist/cleanup-BrxITMhP.js
-            cache = await import('./cache-YGF-ZoDs.js');
+            cache = await import('./cache-nLIV1AFg.js');
             break;
         case "warpbuild":
-            cache = await import('./cache-PcMzr-tp.js').then(function (n) { return n.c; });
-========
-            cache = await import('./cache-BbR-2h5U.js');
-            break;
-        case "warpbuild":
-            cache = await import('./cache-CeQz0UrA.js');
->>>>>>>> a94507e (fix(warpbuild): migrate provider to @warpbuilds/cache v2 client):dist/cleanup-CasGxZuQ.js
+            cache = await import('./cache-CyoZ54z7.js');
             break;
         default:
             throw new Error(`The \`cache-provider\` \`${cacheProvider}\` is not valid.`);
@@ -35063,6 +35056,23 @@ class Workspace {
         const { packages, workspaceRoot } = await this.getPackages(cmdFormat, (_) => true, "--no-deps");
         return { members: packages, workspaceRoot };
     }
+    /**
+     * Every package built from a local path rather than fetched from a registry.
+     *
+     * This is a strict superset of `getWorkspaceMembers`, and the difference is
+     * the bug it exists to fix: a path dependency pointing INTO a directory that
+     * `workspace.exclude` removes from the workspace is neither a member nor
+     * "outside the workspace root", so it falls through both of the other
+     * filters and its artifacts are pruned on every save - even though it is as
+     * expensive to rebuild as any dependency, and is never a cheap-to-recompile
+     * workspace crate.
+     *
+     * `source === null` is cargo's own marker for "local", so registry packages
+     * are unaffected and keep being handled by getPackagesOutsideWorkspaceRoot.
+     */
+    async getLocalPackages(cmdFormat) {
+        return (await this.getPackages(cmdFormat, (pkg) => pkg.source === null)).packages;
+    }
 }
 
 const HOME = os__default.homedir();
@@ -35078,6 +35088,8 @@ class CacheConfig {
     cacheKey = "";
     /** The secondary (restore) key that only contains the prefix and environment */
     restoreKey = "";
+    /** The keys a restore tries after `cacheKey`, in order. */
+    restoreKeys = [];
     /** Whether to cache CARGO_HOME/.bin */
     cacheBin = true;
     /** The workspace configurations */
@@ -35141,20 +35153,31 @@ class CacheConfig {
         // The env vars are sorted, matched by prefix and hashed into the
         // resulting environment hash.
         let hasher = crypto__default.createHash("sha1");
-        const rustVersions = (self.keyRust = await getRustVersions(cmdFormat));
+        // `active` (the default) hashes only the toolchain `rustc` resolves to,
+        // the one the build uses. `all` hashes every installed toolchain, as
+        // upstream does, so a stable update or a runner image that ships a newer
+        // stable changes the key of a job that builds only with nightly.
+        const keyToolchains = getInput("key-toolchains").toLowerCase() || "active";
+        const rustVersions = (self.keyRust = await getRustVersions(cmdFormat, keyToolchains === "all"));
         for (const rustVersion of rustVersions) {
             hasher.update(rustVersion);
         }
         // these prefixes should cover most of the compiler / rust / cargo keys
         const envPrefixes = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
         envPrefixes.push(...getInput("env-vars").split(/\s+/).filter(Boolean));
+        // Variables that change no build output, so a runner that differs only in
+        // them shares the cache: terminal output (`CARGO_TERM_*`) by default, and
+        // whatever `env-vars-ignore` adds. Matched by prefix.
+        const envIgnore = (getInput("env-vars-ignore") || "CARGO_TERM_").split(/\s+/).filter(Boolean);
         // sort the available env vars so we have a more stable hash
         const keyEnvs = [];
         const envKeys = Object.keys(process.env);
         envKeys.sort((a, b) => a.localeCompare(b));
         for (const key of envKeys) {
             const value = process.env[key];
-            if (envPrefixes.some((prefix) => key.startsWith(prefix)) && value) {
+            if (envPrefixes.some((prefix) => key.startsWith(prefix)) &&
+                !envIgnore.some((prefix) => key.startsWith(prefix)) &&
+                value) {
                 hasher.update(`${key}=${value}`);
                 keyEnvs.push(key);
             }
@@ -35279,6 +35302,17 @@ class CacheConfig {
             key += `-${lockHash}`;
         }
         self.cacheKey = key;
+        self.restoreKeys = [self.restoreKey];
+        // A commit-suffixed key, for a backend that keeps the FIRST save of a key
+        // (WarpBuild and GitHub refuse a second one). A refreshing run saves a new
+        // key, and every run restores the `restore-suffix` entry (the merge base),
+        // then the newest entry for this lockfile, then any for this environment.
+        const keySuffix = getInput("key-suffix").trim();
+        const restoreSuffix = getInput("restore-suffix").trim();
+        if (keySuffix) {
+            self.cacheKey = `${key}-${keySuffix}`;
+            self.restoreKeys = [...(restoreSuffix ? [`${key}-${restoreSuffix}`] : []), key, self.restoreKey];
+        }
         self.cachePaths = [path__default.join(CARGO_HOME, "registry"), path__default.join(CARGO_HOME, "git")];
         if (self.cacheBin) {
             self.cachePaths = [
@@ -35333,8 +35367,10 @@ class CacheConfig {
         for (const path of this.cachePaths) {
             info(`    ${path}`);
         }
-        info(`Restore Key:`);
-        info(`    ${this.restoreKey}`);
+        info(`Restore Keys:`);
+        for (const key of this.restoreKeys) {
+            info(`    ${key}`);
+        }
         info(`Cache Key:`);
         info(`    ${this.cacheKey}`);
         info(`.. Prefix:`);
@@ -35391,9 +35427,12 @@ async function getCargoBins() {
     catch { }
     return bins;
 }
-async function getRustVersions(cmdFormat) {
+async function getRustVersions(cmdFormat, all) {
     const versions = new Set();
     versions.add(parseRustVersion(await getCmdOutput(cmdFormat, "rustc -vV")));
+    if (!all) {
+        return Array.from(versions);
+    }
     const stdout = await (async () => {
         try {
             return await getCmdOutput(cmdFormat, "rustup toolchain list --quiet");
@@ -35743,8 +35782,4 @@ async function rmRF(dirName) {
     await rmRF$1(dirName);
 }
 
-<<<<<<<< HEAD:dist/cleanup-BrxITMhP.js
-export { requireTunnel as A, BearerCredentialHandler as B, CacheConfig as C, getDefaultExportFromCjs as D, getAugmentedNamespace as E, HttpCodes as H, getCacheMode as a, getInput as b, exportVariable as c, cleanTargetDir as d, error as e, isCacheUpToDate as f, getCacheProvider as g, hasCachePermission as h, info as i, debug as j, cleanRegistry as k, cleanBin as l, cleanGit as m, mkdirP as n, create as o, exec as p, warning as q, reportError as r, setOutput as s, HttpClientError as t, HttpClient as u, isDebug as v, which as w, setSecret as x, rmRF$1 as y, commonjsGlobal as z };
-========
-export { getAugmentedNamespace as A, BearerCredentialHandler as B, CacheConfig as C, commonjsGlobal as D, HttpCodes as H, getInput as a, exportVariable as b, cleanTargetDir as c, isCacheUpToDate as d, error as e, debug as f, getCacheProvider as g, cleanRegistry as h, info as i, cleanBin as j, cleanGit as k, exec as l, mkdirP as m, create as n, warning as o, HttpClientError as p, HttpClient as q, reportError as r, setOutput as s, isDebug as t, setSecret as u, requireTunnel as v, which as w, requireUndici as x, undiciExports as y, getDefaultExportFromCjs as z };
->>>>>>>> a94507e (fix(warpbuild): migrate provider to @warpbuilds/cache v2 client):dist/cleanup-CasGxZuQ.js
+export { requireUndici as A, BearerCredentialHandler as B, CacheConfig as C, undiciExports as D, getDefaultExportFromCjs as E, getAugmentedNamespace as F, commonjsGlobal as G, HttpCodes as H, getCacheMode as a, getInput as b, exportVariable as c, cleanTargetDir as d, error as e, isCacheUpToDate as f, getCacheProvider as g, hasCachePermission as h, info as i, debug as j, cleanRegistry as k, cleanBin as l, cleanGit as m, mkdirP as n, create as o, exec as p, which as q, reportError as r, setOutput as s, HttpClientError as t, HttpClient as u, isDebug as v, warning as w, setSecret as x, rmRF$1 as y, requireTunnel as z };

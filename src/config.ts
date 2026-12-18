@@ -104,7 +104,12 @@ export class CacheConfig {
     // resulting environment hash.
 
     let hasher = crypto.createHash("sha1");
-    const rustVersions = (self.keyRust = await getRustVersions(cmdFormat));
+    // `active` (the default) hashes only the toolchain `rustc` resolves to,
+    // the one the build uses. `all` hashes every installed toolchain, as
+    // upstream does, so a stable update or a runner image that ships a newer
+    // stable changes the key of a job that builds only with nightly.
+    const keyToolchains = core.getInput("key-toolchains").toLowerCase() || "active";
+    const rustVersions = (self.keyRust = await getRustVersions(cmdFormat, keyToolchains === "all"));
     for (const rustVersion of rustVersions) {
       hasher.update(rustVersion);
     }
@@ -112,6 +117,10 @@ export class CacheConfig {
     // these prefixes should cover most of the compiler / rust / cargo keys
     const envPrefixes = ["CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"];
     envPrefixes.push(...core.getInput("env-vars").split(/\s+/).filter(Boolean));
+    // Variables that change no build output, so a runner that differs only in
+    // them shares the cache: terminal output (`CARGO_TERM_*`) by default, and
+    // whatever `env-vars-ignore` adds. Matched by prefix.
+    const envIgnore = (core.getInput("env-vars-ignore") || "CARGO_TERM_").split(/\s+/).filter(Boolean);
 
     // sort the available env vars so we have a more stable hash
     const keyEnvs = [];
@@ -119,7 +128,11 @@ export class CacheConfig {
     envKeys.sort((a, b) => a.localeCompare(b));
     for (const key of envKeys) {
       const value = process.env[key];
-      if (envPrefixes.some((prefix) => key.startsWith(prefix)) && value) {
+      if (
+        envPrefixes.some((prefix) => key.startsWith(prefix)) &&
+        !envIgnore.some((prefix) => key.startsWith(prefix)) &&
+        value
+      ) {
         hasher.update(`${key}=${value}`);
         keyEnvs.push(key);
       }
@@ -414,10 +427,13 @@ export async function getCargoBins(): Promise<Set<string>> {
   return bins;
 }
 
-async function getRustVersions(cmdFormat: string): Promise<Array<string>> {
+async function getRustVersions(cmdFormat: string, all: boolean): Promise<Array<string>> {
   const versions = new Set<string>();
 
   versions.add(parseRustVersion(await getCmdOutput(cmdFormat, "rustc -vV")));
+  if (!all) {
+    return Array.from(versions);
+  }
 
   const stdout = await (async () => {
     try {
